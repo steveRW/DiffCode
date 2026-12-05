@@ -38,9 +38,11 @@ public final class NativeDiffCodeModule: NSObject {
     }
 
     @objc public func diagnostics() -> NSDictionary {
-        ["initialized": owner != nil,
+        var result: [String: Any] = ["initialized": owner != nil,
          "preferences": AppEnvironment.preferencesDomain,
          "windows": owner?.ownedWindows.count ?? 0,
          "windowNumbers": owner?.ownedWindows.map(\.windowNumber) ?? []]
+        if let owner { result.merge(owner.hostedProjectDiagnostics) { existing, _ in existing } }
+        return result as NSDictionary
     }
 }

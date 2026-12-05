@@ -52,3 +52,22 @@ appearance, separate defaults, repeated show, idle quit and host survival.
 It uses no real project and no installed host. Busy-terminal/unsaved quit,
 actual project selection, menu actions, bundled resources and combined native
 modules still require separate qualification. No live EP Desktop is involved.
+
+## Real Git project qualification
+
+The bundle probe now restores a throwaway Git repository in its isolated
+preferences suite. It verifies Git status and actual diff loading, dispatches
+the original theme and Go to File commands through native menu items, enters
+an unchanged source filename through the actual field editor, and checks the
+plain-file viewer. It also exercises the hosted menu guard when the host
+window is focused. The native diagnostics expose read-only current project,
+viewer and quick-open state; no test-only write selectors were introduced.
+The theme command now resolves the owning window's appearance rather than
+the host's appearance in hosted mode. This remains an isolated host test,
+not qualification of EP's menu switching or combined termination.
+
+Run `bash Scripts/compare-native-regressions.sh` to compare PTYTests and
+ShellPathTests against the exact upstream baseline. A separate local clone
+and fresh scratch path protect the current checkout; the temporary baseline
+is removed afterward. Compare test names and assertions, not only exit codes.
+A matching failure is evidence of a preexisting issue, not a waiver.

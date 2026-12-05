@@ -43,8 +43,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func ownsWindow(_ window: NSWindow) -> Bool { store(for: window) != nil }
 
+    private var ownsFrontWindow: Bool { store(for: NSApp.keyWindow ?? NSApp.mainWindow) != nil }
+
     var ownedWindows: [NSWindow] {
         ([window].compactMap { $0 }) + folderWindows.map(\.window)
+    }
+
+    // Read-only observations of the actual selected store for native diagnostics.
+    var hostedProjectDiagnostics: [String: Any] {
+        let store = self.store
+        let project = store.currentProject
+        let viewer = store.viewer
+        let quickFiles = store.quickOpen.items.compactMap { item -> String? in
+            if case .file(_, let path, _, _) = item { return path }
+            return nil
+        }
+        return [
+            "projects": store.projects.map(\.key),
+            "selectedProject": project?.key ?? "",
+            "projectLoaded": project?.hasLoaded ?? false,
+            "projectError": project?.errorMessage ?? "",
+            "changedPaths": project?.changes.map(\.path) ?? [],
+            "viewerPath": viewer.request?.path ?? "",
+            "viewerLoaded": viewer.document != nil && !viewer.isLoading,
+            "viewerPlainFile": viewer.document?.isPlainFile ?? false,
+            "viewerHunks": viewer.document?.hunks.count ?? 0,
+            "popup": store.popup.map { String(describing: $0) } ?? "",
+            "quickFiles": quickFiles,
+            "quickQuery": store.quickOpen.query
+        ]
     }
 
     func applyWindowAppearance() {
@@ -667,6 +694,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             // The command of the window in front, whichever window that is when it runs.
             let id = command.id
             let item = ClosureMenuItem(title, key: key, modifiers: modifiers) { [weak self] in self?.command(id)?.action() }
+            item.identifier = NSUserInterfaceItemIdentifier(id)
             if command.isEnabled != nil {
                 item.enabledWhen = { [weak self] in self?.command(id)?.isEnabled?() ?? false }
             }
@@ -677,7 +705,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     /// The window in front's command `id`.
     private func command(_ id: String) -> AppCommand? {
-        store.commands.first { $0.id == id }
+        if AppEnvironment.hosted && !ownsFrontWindow { return nil }
+        return store.commands.first { $0.id == id }
     }
 }
 

@@ -38,6 +38,28 @@ final class Host: NSObject, NSApplicationDelegate {
         (instance.perform(NSSelectorFromString("ownsWindow:"), with: window)?.takeUnretainedValue() as? NSNumber)?.boolValue ?? false
     }
 
+    func until(_ predicate: @MainActor () -> Bool) async -> Bool {
+        for _ in 0..<100 {
+            if predicate() { return true }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return predicate()
+    }
+
+    func diagnostics(_ instance: NSObject) -> NSDictionary {
+        invoke("diagnostics", on: instance) as? NSDictionary ?? [:]
+    }
+
+    func sendMenu(_ id: String, in menu: NSMenu) -> Bool {
+        for item in menu.items {
+            if item.identifier?.rawValue == id, let action = item.action {
+                return NSApp.sendAction(action, to: item.target, from: item)
+            }
+            if let submenu = item.submenu, sendMenu(id, in: submenu) { return true }
+        }
+        return false
+    }
+
     func run(menu: NSMenu) async {
         do {
             let identity = Bundle.main.bundleIdentifier!
@@ -45,6 +67,11 @@ final class Host: NSObject, NSApplicationDelegate {
             let suite = UserDefaults(suiteName: suiteName)!
             UserDefaults.standard.set("light", forKey: "appearance")
             suite.set("dark", forKey: "appearance")
+            guard CommandLine.arguments.count == 2 else { throw CocoaError(.fileNoSuchFile) }
+            let fixture = URL(fileURLWithPath: CommandLine.arguments[1]).resolvingSymlinksInPath()
+            suite.set([fixture.path], forKey: "projects")
+            suite.set(fixture.path, forKey: "selectedProject")
+            suite.set(false, forKey: "terminalVisible")
             let originalWindowNumbers = Set(NSApp.windows.map(\.windowNumber))
             let url = Bundle.main.bundleURL.appendingPathComponent("Contents/PlugIns/DiffCodeNative.bundle")
             guard let bundle = Bundle(url: url) else { throw CocoaError(.fileNoSuchFile) }
@@ -77,6 +104,65 @@ final class Host: NSObject, NSApplicationDelegate {
             check(diagnostics?["preferences"] as? String == suiteName, "host-derived separate preferences domain")
             _ = invoke("show", on: instance)
             check(NSApp.windows.filter { owns($0, on: instance) }.map(\.windowNumber) == owned.map(\.windowNumber), "show reuses the owned window")
+            let loaded = await until {
+                let state = self.diagnostics(instance)
+                return state["projectLoaded"] as? Bool == true &&
+                    state["viewerLoaded"] as? Bool == true
+            }
+            check(loaded, "restored project and viewer finished loading")
+            let state = diagnostics(instance)
+            check(state["selectedProject"] as? String == fixture.path, "restored selected Git project")
+            check(state["projectError"] as? String == "", "Git status succeeded")
+            check(state["changedPaths"] as? [String] == ["Changed.swift"], "actual modified file detected")
+            check(state["viewerPath"] as? String == "Changed.swift" &&
+                  state["viewerPlainFile"] as? Bool == false &&
+                  (state["viewerHunks"] as? Int ?? 0) > 0, "actual changed source opened as diff")
+            guard let nativeMenu = moduleMenu, let nativeWindow = owned.first else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            NSApp.mainMenu = nativeMenu
+            nativeWindow.makeKeyAndOrderFront(nil)
+            check(sendMenu("view.theme", in: nativeMenu), "native theme command dispatched")
+            check(nativeWindow.appearance?.name == .aqua && NSApp.appearance?.name == .aqua,
+                  "theme command follows owned window, not host appearance")
+            check(sendMenu("view.theme", in: nativeMenu), "native theme command dispatched again")
+            check(nativeWindow.appearance?.name == .darkAqua, "native theme restored")
+            check(sendMenu("nav.file", in: nativeMenu), "native Go to File command dispatched")
+            let searchFocused = await until {
+                self.diagnostics(instance)["popup"] as? String == "quickOpen" &&
+                nativeWindow.firstResponder is NSTextView
+            }
+            check(searchFocused, "file search field focused")
+            if searchFocused, let editor = nativeWindow.firstResponder as? NSTextView {
+                editor.selectAll(nil)
+                editor.insertText("Plain.swift", replacementRange: editor.selectedRange())
+                let found = await until {
+                    let state = self.diagnostics(instance)
+                    return state["quickQuery"] as? String == "Plain.swift" &&
+                        (state["quickFiles"] as? [String] ?? []).first == "Plain.swift"
+                }
+                check(found, "search finds unchanged tracked source")
+                if found, let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                                       timestamp: ProcessInfo.processInfo.systemUptime,
+                                                       windowNumber: nativeWindow.windowNumber, context: nil,
+                                                       characters: "\r", charactersIgnoringModifiers: "\r",
+                                                       isARepeat: false, keyCode: 36) {
+                    NSApp.sendEvent(event)
+                }
+                let plain = await until {
+                    let state = self.diagnostics(instance)
+                    return state["viewerPath"] as? String == "Plain.swift" &&
+                        state["viewerLoaded"] as? Bool == true &&
+                        state["viewerPlainFile"] as? Bool == true
+                }
+                check(plain, "unchanged source opened as plain file by native search")
+            }
+            // A stale native menu must not dispatch project commands while a host window is focused.
+            hostWindow?.makeKeyAndOrderFront(nil)
+            _ = sendMenu("nav.file", in: nativeMenu)
+            check(diagnostics(instance)["popup"] as? String == "", "native command ignored on host window")
+            NSApp.mainMenu = menu
+            nativeWindow.makeKeyAndOrderFront(nil)
             let reply = invoke("terminationReply", on: instance) as? NSNumber
             check(reply?.uintValue == NSApplication.TerminateReply.terminateNow.rawValue, "idle native module permits quit")
             _ = invoke("terminate", on: instance)

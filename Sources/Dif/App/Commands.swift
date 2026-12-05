@@ -160,7 +160,8 @@ extension AppStore {
             },
             AppCommand(id: "view.theme", title: L("Switch Light / Dark Theme", "切换 浅色 / 深色 主题"), symbol: "circle.lefthalf.filled", group: .view) { [weak self] in
                 guard let self else { return }
-                let dark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                let effective = AppEnvironment.hosted ? (self.window?.effectiveAppearance ?? NSApp.effectiveAppearance) : NSApp.effectiveAppearance
+                let dark = effective.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
                 self.settings.appearance = dark ? .light : .dark
                 self.settings.save()
                 self.settings.applyAppearance()

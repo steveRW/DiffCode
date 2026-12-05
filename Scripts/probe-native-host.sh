@@ -37,7 +37,16 @@ xcrun swiftc -parse-as-library -swift-version 5 -target "$(uname -m)-apple-macos
 codesign --force --sign - "$bundle"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
-python3 -u - "$app/Contents/MacOS/HostProbe" <<'PY'
+# A real, throwaway repository; no user project or global Git setting is changed.
+fixture="$stage/fixture"
+mkdir -p "$fixture"
+git -C "$fixture" init -q
+printf '%s\n' 'let value = 1' > "$fixture/Changed.swift"
+printf '%s\n' 'struct Plain {}' > "$fixture/Plain.swift"
+git -C "$fixture" add Changed.swift Plain.swift
+git -C "$fixture" -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -qm fixture
+printf '%s\n' 'let value = 2' > "$fixture/Changed.swift"
+python3 -u - "$app/Contents/MacOS/HostProbe" "$fixture" <<'PY'
 import subprocess, sys
 try:
     result = subprocess.run(sys.argv[1:], timeout=60)
