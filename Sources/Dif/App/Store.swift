@@ -459,7 +459,7 @@ final class AppStore {
         panel.message = L("Choose a folder to open in a new window.", "选择要在新窗口中打开的文件夹。")
         let open = { [weak self] in
             guard let url = panel.url else { return }
-            (NSApp.delegate as? AppDelegate)?.openFolderWindow(url, reporting: self)
+            AppEnvironment.applicationOwner?.openFolderWindow(url, reporting: self)
         }
         guard let window else {
             if panel.runModal() == .OK { open() }

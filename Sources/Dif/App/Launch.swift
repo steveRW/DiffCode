@@ -44,6 +44,12 @@ enum AppEnvironment {
     @MainActor static var updater: (any AppUpdater)?
     @MainActor fileprivate static var delegate: AppDelegate?
 
+    // Explicit application owner, independent of which app owns NSApplication.
+    // Standalone tests that install a delegate directly retain their existing route.
+    @MainActor static var applicationOwner: AppDelegate? {
+        delegate ?? (NSApp?.delegate as? AppDelegate)
+    }
+
     static var isAppStore: Bool { edition == .appStore }
 
     /// The built-in terminal runs the user's shell with their privileges, which the App Store edition's sandbox

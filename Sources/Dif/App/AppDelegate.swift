@@ -51,7 +51,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             SSH.dropAllConnections()
         }
         mainStore.settings.applyAppearance()
-        buildMenu()
+        let menus = makeMenus()
+        NSApp.windowsMenu = menus.windows
+        NSApp.mainMenu = menus.bar
         NotificationCenter.default.addObserver(self, selector: #selector(schemeChanged), name: .difSchemeChanged, object: nil)
         window = makeWindow(for: mainStore)
         window.center()
@@ -498,7 +500,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     // MARK: Menu
 
-    private func buildMenu() {
+    // Build the menu without installing it; a host can own the installation.
+    func makeMenus() -> (bar: NSMenu, windows: NSMenu) {
         let main = NSMenu()
 
         let appMenu = NSMenu()
@@ -526,9 +529,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         add(menu(for: .file, commands), title: AppCommand.Group.file.title, to: main)
 
         let edit = NSMenu()
-        edit.addItem(withTitle: L("Undo", "撤销"), action: #selector(undoTypingOrEdit(_:)), keyEquivalent: "z")
+        edit.addItem(withTitle: L("Undo", "撤销"), action: #selector(undoTypingOrEdit(_:)), keyEquivalent: "z").target = self
         let redo = edit.addItem(withTitle: L("Redo", "重做"), action: #selector(redoTyping(_:)), keyEquivalent: "z")
         redo.keyEquivalentModifierMask = [.command, .shift]
+        redo.target = self
         edit.addItem(.separator())
         edit.addItem(withTitle: L("Cut", "剪切"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
         edit.addItem(withTitle: L("Copy", "复制"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
@@ -569,9 +573,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if self?.store.terminals.closeFocused() != true { NSApp.keyWindow?.performClose(nil) }
         })
         add(windowMenu, title: L("Window", "窗口"), to: main)
-        NSApp.windowsMenu = windowMenu
-
-        NSApp.mainMenu = main
+        return (main, windowMenu)
     }
 
     private func add(_ menu: NSMenu, title: String, to main: NSMenu) {
@@ -649,7 +651,7 @@ extension AppStore {
     /// Quits and opens DiffCode again, for a language change. Quitting may ask first (programs still running in
     /// terminals, typing that could not be saved); a no keeps DiffCode open.
     func restart() {
-        guard let delegate = NSApp.delegate as? AppDelegate else { return }
+        guard let delegate = AppEnvironment.applicationOwner else { return }
         delegate.relaunchAfterQuit = true
         NSApp.terminate(nil)
     }

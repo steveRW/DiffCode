@@ -9,6 +9,8 @@ let package = Package(
         .executable(name: "Dif", targets: ["Dif"]),
         // Mac App Store: sandboxed and updated by the App Store, so no Sparkle in it at all.
         .executable(name: "DifAppStore", targets: ["DifAppStore"]),
+        // In-process hosts link the existing application implementation, never a standalone main.
+        .library(name: "DiffCodeNative", type: .dynamic, targets: ["DifKit"]),
     ],
     dependencies: [
         // The terminal emulator behind the integrated terminal.
