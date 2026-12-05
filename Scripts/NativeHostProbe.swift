@@ -100,8 +100,8 @@ final class Host: NSObject, NSApplicationDelegate {
             let moduleMenu = invoke("moduleMenu", on: instance) as? NSMenu
             check(moduleMenu?.items.contains(where: { $0.identifier?.rawValue == "native.windows" }) == true, "native window menu role")
             check(moduleMenu?.items.contains(where: { $0.title == "File" || $0.title == "文件" }) == true, "native File menu supplied")
-            let diagnostics = invoke("diagnostics", on: instance) as? NSDictionary
-            check(diagnostics?["preferences"] as? String == suiteName, "host-derived separate preferences domain")
+            let initialDiagnostics = diagnostics(instance)
+            check(initialDiagnostics["preferences"] as? String == suiteName, "host-derived separate preferences domain")
             _ = invoke("show", on: instance)
             check(NSApp.windows.filter { owns($0, on: instance) }.map(\.windowNumber) == owned.map(\.windowNumber), "show reuses the owned window")
             let loaded = await until {
