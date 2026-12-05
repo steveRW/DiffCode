@@ -115,8 +115,8 @@ final class FolderAccess {
     // MARK: Storage
 
     private var storedBookmarks: [String: Data] {
-        get { UserDefaults.standard.dictionary(forKey: Self.defaultsKey) as? [String: Data] ?? [:] }
-        set { UserDefaults.standard.set(newValue, forKey: Self.defaultsKey) }
+        get { AppEnvironment.defaults.dictionary(forKey: Self.defaultsKey) as? [String: Data] ?? [:] }
+        set { AppEnvironment.defaults.set(newValue, forKey: Self.defaultsKey) }
     }
 
     private static func bookmark(for url: URL) throws -> Data {

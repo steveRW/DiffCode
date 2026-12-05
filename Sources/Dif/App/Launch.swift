@@ -50,6 +50,36 @@ enum AppEnvironment {
         delegate ?? (NSApp?.delegate as? AppDelegate)
     }
 
+    // Set once before constructing any application singleton in a hosted process.
+    nonisolated(unsafe) private(set) static var hosted = false
+
+    static var preferencesDomain: String {
+        let identity = Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName
+        return hosted ? identity + ".diffcode" : identity
+    }
+
+    static var defaults: UserDefaults {
+        if hosted {
+            // Never fall back to the host's standard domain.
+            guard let suite = UserDefaults(suiteName: preferencesDomain) else {
+                preconditionFailure("Cannot open the native module preferences domain")
+            }
+            return suite
+        }
+        return .standard
+    }
+
+    @MainActor static func makeHostedOwner() -> AppDelegate {
+        precondition(delegate == nil, "DiffCode already has an application owner")
+        hosted = true
+        edition = .direct
+        updater = nil
+        ShellPath.readInBackground()
+        let owner = AppDelegate()
+        delegate = owner
+        return owner
+    }
+
     static var isAppStore: Bool { edition == .appStore }
 
     /// The built-in terminal runs the user's shell with their privileges, which the App Store edition's sandbox

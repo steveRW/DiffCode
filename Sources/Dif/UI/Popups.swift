@@ -711,10 +711,14 @@ struct SettingsView: View {
                 }
                 if settings.languageNeedsRestart {
                     HStack(spacing: 8) {
-                        Text(L("Shows after \(appName) restarts", "重启 \(appName) 后生效"))
+                        Text(AppEnvironment.hosted
+                             ? L("Shows after the host application is reopened", "重新打开宿主应用后生效")
+                             : L("Shows after \(appName) restarts", "重启 \(appName) 后生效"))
                             .font(.ui(size: 11.5))
                             .foregroundStyle(Color.difText3)
-                        BannerButton(title: L("Restart Now", "立即重启"), prominent: true) { store.restart() }
+                        if !AppEnvironment.hosted {
+                            BannerButton(title: L("Restart Now", "立即重启"), prominent: true) { store.restart() }
+                        }
                     }
                 }
             }

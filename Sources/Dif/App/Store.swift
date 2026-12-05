@@ -173,7 +173,7 @@ final class AppStore {
     }
 
     private func bootstrapMain() {
-        let defaults = UserDefaults.standard
+        let defaults = AppEnvironment.defaults
         let access = FolderAccess.shared
         access.restore()
         for path in defaults.stringArray(forKey: "projects") ?? [] {
@@ -267,7 +267,7 @@ final class AppStore {
     func persistProjects() {
         // A window of one folder's repositories leaves the user's list alone: what is added there is for that window.
         guard single == nil else { return }
-        let defaults = UserDefaults.standard
+        let defaults = AppEnvironment.defaults
         // Work trees listed by git are not the user's list: they come back from git.
         defaults.set(projects.filter { !$0.isDerived }.map(\.key), forKey: "projects")
         defaults.set(currentProject?.key, forKey: "selectedProject")

@@ -9,7 +9,13 @@ let appName = "DiffCode"
 // MARK: - Localisation
 
 enum Localization {
-    static let isChinese: Bool = Locale.preferredLanguages.first?.hasPrefix("zh") ?? false
+    static let isChinese: Bool = {
+        if AppEnvironment.hosted {
+            let languages = AppEnvironment.defaults.persistentDomain(forName: AppEnvironment.preferencesDomain)?["AppleLanguages"] as? [String]
+            if let first = languages?.first { return first.hasPrefix("zh") }
+        }
+        return Locale.preferredLanguages.first?.hasPrefix("zh") ?? false
+    }()
 }
 
 /// Picks the English or Chinese string to match the system language.

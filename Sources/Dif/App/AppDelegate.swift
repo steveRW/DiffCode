@@ -13,6 +13,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// Windows of one folder whose closing was agreed to, although it ends what runs in their terminals.
     private var closeAgreed: Set<ObjectIdentifier> = []
     private var monitor: Any?
+    private var wakeObserver: NSObjectProtocol?
+    private var hostedMenu: NSMenu?
     private var shiftDownAt: TimeInterval?
     private var lastShiftTap: TimeInterval?
     private var pendingURLs: [URL] = []
@@ -39,6 +41,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return nil
     }
 
+    func ownsWindow(_ window: NSWindow) -> Bool { store(for: window) != nil }
+
+    var ownedWindows: [NSWindow] {
+        ([window].compactMap { $0 }) + folderWindows.map(\.window)
+    }
+
+    func applyWindowAppearance() {
+        for window in ownedWindows { window.appearance = mainStore.settings.windowAppearance }
+    }
+
     /// Every window's store, the one in front first.
     private var stores: [AppStore] {
         let front = store
@@ -46,32 +58,67 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // After a sleep the connections to other computers (#13) may be dead without ssh knowing yet: start afresh.
-        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
-            SSH.dropAllConnections()
-        }
-        mainStore.settings.applyAppearance()
-        let menus = makeMenus()
-        NSApp.windowsMenu = menus.windows
-        NSApp.mainMenu = menus.bar
-        NotificationCenter.default.addObserver(self, selector: #selector(schemeChanged), name: .difSchemeChanged, object: nil)
-        window = makeWindow(for: mainStore)
-        window.center()
-        window.setFrameAutosaveName("DifMainWindow")
-        mainStore.bootstrap()
-        mainStore.terminals.attach(to: window)
-        installEventMonitor()
-        AppEnvironment.updater?.start()
+        initializeWindows()
         // Finder's Services menu: Open in DiffCode (#27). A version launched for the first time has the system read the
         // services again, so the menu has it without logging out.
+        AppEnvironment.updater?.start()
         NSApp.servicesProvider = self
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
         if let build, Bundle.main.bundleURL.pathExtension == "app", UserDefaults.standard.string(forKey: "servicesBuild") != build {
             NSUpdateDynamicServices()
             UserDefaults.standard.set(build, forKey: "servicesBuild")
         }
-        launched = true
+        finishStandaloneLaunch(notification)
+    }
 
+    /// Retain the same owner and windows, but do not adopt the host application's
+    /// delegate, menus, service provider, startup arguments or debug hooks.
+    func startHosted() -> NSMenu {
+        precondition(AppEnvironment.hosted && !launched)
+        initializeWindows()
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(applicationDidBecomeActive(_:)), name: NSApplication.didBecomeActiveNotification, object: NSApp)
+        center.addObserver(self, selector: #selector(applicationDidResignActive(_:)), name: NSApplication.didResignActiveNotification, object: NSApp)
+        center.addObserver(self, selector: #selector(applicationDidHide(_:)), name: NSApplication.didHideNotification, object: NSApp)
+        center.addObserver(self, selector: #selector(applicationDidUnhide(_:)), name: NSApplication.didUnhideNotification, object: NSApp)
+        showMainWindow()
+        return hostedMenu!
+    }
+
+    private func initializeWindows() {
+        // After a sleep the connections to other computers (#13) may be dead without ssh knowing yet: start afresh.
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
+            SSH.dropAllConnections()
+        }
+        mainStore.settings.applyAppearance()
+        let menus = makeMenus()
+        if AppEnvironment.hosted {
+            hostedMenu = menus.bar
+        } else {
+            NSApp.windowsMenu = menus.windows
+            NSApp.mainMenu = menus.bar
+        }
+        NotificationCenter.default.addObserver(self, selector: #selector(schemeChanged), name: .difSchemeChanged, object: nil)
+        window = makeWindow(for: mainStore)
+        window.center()
+        if AppEnvironment.hosted {
+            if let frame = AppEnvironment.defaults.string(forKey: "mainWindowFrame") {
+                let restored = NSRectFromString(frame)
+                if restored.width >= 880, restored.height >= 520,
+                   NSScreen.screens.contains(where: { $0.visibleFrame.intersects(restored) }) {
+                    window.setFrame(restored, display: false)
+                }
+            }
+        } else {
+            window.setFrameAutosaveName("DifMainWindow")
+        }
+        mainStore.bootstrap()
+        mainStore.terminals.attach(to: window)
+        installEventMonitor()
+        launched = true
+    }
+
+    private func finishStandaloneLaunch(_ notification: Notification) {
         // `dif <path>` from a terminal: every non-flag argument is a repository to open.
         var urls = pendingURLs
         var skipNext = false
@@ -140,7 +187,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         // A restart that has to ask first goes ahead only on a yes: a no calls it off along with the quit.
         let restarting = relaunchAfterQuit
-        guard !quitConfirmed else { return .terminateNow }
+        if quitConfirmed {
+            // A hosted approval is single-use, including when another module
+            // subsequently refuses to quit.
+            if AppEnvironment.hosted { quitConfirmed = false }
+            return .terminateNow
+        }
         // Typing not yet written goes to the file; if it cannot (or could not, in a file left since), ask rather than
         // lose it. Every window's; the question goes to the first window that has some.
         var unsaved: [DialogRequest.Item] = []
@@ -275,7 +327,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         for store in stores { store.terminals.terminateAll() }
         DiffLoader.cleanup()
         // Here, not when Restart is clicked: by now nothing can call the quit off.
-        if relaunchAfterQuit { relaunchWhenGone() }
+        if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
+        if let wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
+            self.wakeObserver = nil
+        }
+        NotificationCenter.default.removeObserver(self)
+        if AppEnvironment.hosted {
+            if let window { AppEnvironment.defaults.set(NSStringFromRect(window.frame), forKey: "mainWindowFrame") }
+        } else if relaunchAfterQuit { relaunchWhenGone() }
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
@@ -308,6 +368,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1360, height: 840),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
+        if AppEnvironment.hosted { window.appearance = store.settings.windowAppearance }
         window.title = store.single?.title ?? appName
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
@@ -461,7 +522,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func installEventMonitor() {
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown, .leftMouseDown]) { [weak self] event in
             guard let self else { return event }
-            let store = self.store(for: event.window) ?? self.store
+            if AppEnvironment.hosted && self.store(for: event.window ?? NSApp.keyWindow) == nil {
+                self.shiftDownAt = nil
+                self.lastShiftTap = nil
+                return event
+            }
+            let store = self.store(for: event.window ?? NSApp.keyWindow) ?? self.store
             switch event.type {
             case .flagsChanged:
                 let flags = event.modifierFlags.intersection([.shift, .control, .option, .command])
@@ -508,7 +574,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         appMenu.addItem(ClosureMenuItem(L("About \(appName)", "关于 \(appName)"), key: "", modifiers: []) {
             // The standard panel takes its name from the bundle; a bare build (swift run) has none.
             // The credits carry the licenses of the open-source software inside (see Acknowledgements).
-            NSApp.orderFrontStandardAboutPanel(options: [.applicationName: appName, .credits: Acknowledgements.credits()])
+            NSApp.orderFrontStandardAboutPanel(options: [.applicationName: appName, .credits: Acknowledgements.credits(in: AppEnvironment.hosted ? Bundle(for: AppDelegate.self) : .main)])
             NSApp.activate()
         })
         if MainActor.assumeIsolated({ AppEnvironment.updater != nil }) {
@@ -573,6 +639,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if self?.store.terminals.closeFocused() != true { NSApp.keyWindow?.performClose(nil) }
         })
         add(windowMenu, title: L("Window", "窗口"), to: main)
+        main.items.last?.identifier = NSUserInterfaceItemIdentifier("native.windows")
         return (main, windowMenu)
     }
 
@@ -651,7 +718,7 @@ extension AppStore {
     /// Quits and opens DiffCode again, for a language change. Quitting may ask first (programs still running in
     /// terminals, typing that could not be saved); a no keeps DiffCode open.
     func restart() {
-        guard let delegate = AppEnvironment.applicationOwner else { return }
+        guard !AppEnvironment.hosted, let delegate = AppEnvironment.applicationOwner else { return }
         delegate.relaunchAfterQuit = true
         NSApp.terminate(nil)
     }

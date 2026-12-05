@@ -68,7 +68,7 @@ enum CommandLineTool {
 
     /// The script inside the app; nil in a build without it (the App Store edition, `swift run`).
     static var script: URL? {
-        Sandbox.isActive ? nil : Bundle.main.url(forResource: "diffcode", withExtension: nil)
+        Sandbox.isActive || AppEnvironment.hosted ? nil : Bundle.main.url(forResource: "diffcode", withExtension: nil)
     }
 
     /// The link is there and leads to this app's script.

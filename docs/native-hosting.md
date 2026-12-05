@@ -22,3 +22,25 @@ language restart). Do not install a different process delegate, mutate the
 host's global appearance, migrate standalone preferences, or start an
 updater in hosted mode. No feature changes, upstream merge, or standalone
 installation are intended in this work.
+
+## Stage two: retained owner and isolation
+
+The principal class now implements show, ownsWindow, moduleMenu,
+terminationReply, cancelTermination, terminate and diagnostics. It initializes
+only on show, retains the original AppDelegate without replacing NSApp.delegate,
+returns the original menus for host installation, scopes the local keyboard
+monitor and uses a host-derived DiffCode defaults suite and theme directory.
+Hosted startup skips standalone argument parsing, updater, legacy migration,
+Services registration and debug hooks; appearance is per owned window.
+Hosted language preferences take effect on the next host process launch;
+standalone restart remains unchanged. The standalone CLI installation control
+is not available to a hosted library until host-specific routing is qualified.
+
+Do NOT enable this principal in production yet. Native compilation and an
+isolated AppKit integration test are required. In particular: prove no host
+preferences/menu/delegate/appearance mutations, qualify native frame restore,
+About panel ownership and licenses/resources, terminal theme and inherited
+child environment, focus/monitor scoping, and confirm/cancel with busy
+terminals/unsaved edits. The host must consult every loaded module before
+allowing termination, including when another module defers. No changes to
+host lifecycle contracts, no upstream merge, no production registration.

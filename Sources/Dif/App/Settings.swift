@@ -5,7 +5,7 @@ import Observation
 @MainActor
 @Observable
 final class Settings {
-    static let shared = Settings()
+    static let shared = Settings(defaults: AppEnvironment.defaults)
 
     static let uiFontRange: ClosedRange<Double> = 11...17
     static let terminalFontRange: ClosedRange<Double> = 9...24
@@ -28,7 +28,7 @@ final class Settings {
     }
 
     /// The app's own defaults domain: its bundle identifier, or the executable's name for a bare build.
-    nonisolated static let domain = Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName
+    nonisolated static var domain: String { AppEnvironment.preferencesDomain }
 
     /// The interface language. It is kept where macOS keeps an app's own language, `AppleLanguages` in the app's
     /// defaults (System Settings ▸ General ▸ Language & Region ▸ Applications writes the same key), so what macOS
@@ -252,11 +252,19 @@ final class Settings {
         language.isChinese(system: Language.systemLanguages) != Localization.isChinese
     }
 
-    func applyAppearance() {
+    var windowAppearance: NSAppearance? {
         switch appearance {
-        case .system: NSApp.appearance = nil
-        case .light: NSApp.appearance = NSAppearance(named: .aqua)
-        case .dark: NSApp.appearance = NSAppearance(named: .darkAqua)
+        case .system: return nil
+        case .light: return NSAppearance(named: .aqua)
+        case .dark: return NSAppearance(named: .darkAqua)
+        }
+    }
+
+    func applyAppearance() {
+        if AppEnvironment.hosted {
+            AppEnvironment.applicationOwner?.applyWindowAppearance()
+        } else {
+            NSApp.appearance = windowAppearance
         }
     }
 

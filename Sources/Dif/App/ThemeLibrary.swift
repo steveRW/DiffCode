@@ -29,7 +29,8 @@ final class ThemeLibrary {
         #endif
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
-        return support.appendingPathComponent("DiffCode/Themes", isDirectory: true)
+        let folder = AppEnvironment.hosted ? AppEnvironment.preferencesDomain + "/Themes" : "DiffCode/Themes"
+        return support.appendingPathComponent(folder, isDirectory: true)
     }
 
     let folder: URL
