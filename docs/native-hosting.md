@@ -71,3 +71,16 @@ ShellPathTests against the exact upstream baseline. A separate local clone
 and fresh scratch path protect the current checkout; the temporary baseline
 is removed afterward. Compare test names and assertions, not only exit codes.
 A matching failure is evidence of a preexisting issue, not a waiver.
+
+## Project-probe follow-up
+
+At 58836ae, the real Git fixture and diff succeeded; 27/31 checks passed.
+The selected regression comparison reproduced the same three ShellPath
+failures in both pinned upstream and candidate; PTY passed 6/6 in both.
+The next probe distinguishes registered root windows from auxiliary owned
+windows, waits for the actual search control and its field editor, sends
+individual AppKit key events, logs window identities and query/results,
+and verifies host key focus and unchanged module state independently of
+whether the earlier search succeeded. These are qualification corrections,
+not a claim that the previous four failures were only test defects. No
+application source behavior changed in this follow-up.

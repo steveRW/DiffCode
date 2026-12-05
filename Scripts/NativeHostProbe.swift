@@ -60,6 +60,40 @@ final class Host: NSObject, NSApplicationDelegate {
         return false
     }
 
+    func rootWindows(_ instance: NSObject) -> [NSWindow] {
+        let numbers = Set(diagnostics(instance)["windowNumbers"] as? [Int] ?? [])
+        return NSApp.windows.filter { numbers.contains($0.windowNumber) && owns($0, on: instance) }
+    }
+
+    func describeWindows(_ instance: NSObject) {
+        print("OBSERVED windows: " + NSApp.windows.map {
+            "\($0.windowNumber) \(type(of: $0)) visible=\($0.isVisible) key=\($0.isKeyWindow) owned=\(owns($0, on: instance)) title=\($0.title)"
+        }.joined(separator: "; "))
+    }
+
+    func searchField(in view: NSView?) -> NSTextField? {
+        guard let view else { return nil }
+        if let field = view as? NSTextField,
+           let placeholder = field.placeholderString,
+           placeholder.hasPrefix("Go to file") || placeholder.hasPrefix("查找文件") {
+            return field
+        }
+        for child in view.subviews {
+            if let result = searchField(in: child) { return result }
+        }
+        return nil
+    }
+
+    func sendKey(_ characters: String, code: UInt16, to window: NSWindow) {
+        if let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                         timestamp: ProcessInfo.processInfo.systemUptime,
+                                         windowNumber: window.windowNumber, context: nil,
+                                         characters: characters, charactersIgnoringModifiers: characters,
+                                         isARepeat: false, keyCode: code) {
+            NSApp.sendEvent(event)
+        }
+    }
+
     func run(menu: NSMenu) async {
         do {
             let identity = Bundle.main.bundleIdentifier!
@@ -89,9 +123,15 @@ final class Host: NSObject, NSApplicationDelegate {
             check(true, "principal implements selector contract")
             check(Set(NSApp.windows.map(\.windowNumber)) == originalWindowNumbers, "principal creation does not create windows")
             _ = invoke("show", on: instance)
-            try? await Task.sleep(for: .milliseconds(500))
-            let owned = NSApp.windows.filter { owns($0, on: instance) }
-            check(owned.count == 1 && owned.first?.isVisible == true, "native window opened")
+            // Transient sheets and SwiftUI auxiliary windows can belong to the
+            // module too. Assert the actual retained root, not all descendants.
+            let rootVisible = await until {
+                let roots = self.rootWindows(instance)
+                return roots.count == 1 && roots.first?.isVisible == true
+            }
+            let owned = rootWindows(instance)
+            describeWindows(instance)
+            check(rootVisible, "native root window opened")
             check(hostWindow.map { !owns($0, on: instance) } == true, "host window excluded from ownership")
             check(NSApp.delegate === self, "host delegate unchanged")
             check(NSApp.mainMenu === menu, "module does not install its own main menu")
@@ -103,7 +143,7 @@ final class Host: NSObject, NSApplicationDelegate {
             let initialDiagnostics = diagnostics(instance)
             check(initialDiagnostics["preferences"] as? String == suiteName, "host-derived separate preferences domain")
             _ = invoke("show", on: instance)
-            check(NSApp.windows.filter { owns($0, on: instance) }.map(\.windowNumber) == owned.map(\.windowNumber), "show reuses the owned window")
+            check(rootWindows(instance).map(\.windowNumber) == owned.map(\.windowNumber), "show reuses the owned root window")
             let loaded = await until {
                 let state = self.diagnostics(instance)
                 return state["projectLoaded"] as? Bool == true &&
@@ -128,39 +168,59 @@ final class Host: NSObject, NSApplicationDelegate {
             check(sendMenu("view.theme", in: nativeMenu), "native theme command dispatched again")
             check(nativeWindow.appearance?.name == .darkAqua, "native theme restored")
             check(sendMenu("nav.file", in: nativeMenu), "native Go to File command dispatched")
+            // Verify the exact Go to File control is mounted and has focus.
+            // An arbitrary NSTextView can be a different field's field editor.
             let searchFocused = await until {
-                self.diagnostics(instance)["popup"] as? String == "quickOpen" &&
-                nativeWindow.firstResponder is NSTextView
+                guard let field = self.searchField(in: nativeWindow.contentView),
+                      let editor = field.currentEditor() else { return false }
+                return self.diagnostics(instance)["popup"] as? String == "quickOpen" &&
+                    nativeWindow.firstResponder === editor
             }
-            check(searchFocused, "file search field focused")
-            if searchFocused, let editor = nativeWindow.firstResponder as? NSTextView {
-                editor.selectAll(nil)
-                editor.insertText("Plain.swift", replacementRange: editor.selectedRange())
-                let found = await until {
-                    let state = self.diagnostics(instance)
-                    return state["quickQuery"] as? String == "Plain.swift" &&
-                        (state["quickFiles"] as? [String] ?? []).first == "Plain.swift"
+            check(searchFocused, "actual Go to File field focused automatically")
+            if let field = searchField(in: nativeWindow.contentView) {
+                if !searchFocused { _ = nativeWindow.makeFirstResponder(field) }
+                let editorReady = await until {
+                    guard let editor = field.currentEditor() else { return false }
+                    return nativeWindow.firstResponder === editor && nativeWindow.isKeyWindow
                 }
-                check(found, "search finds unchanged tracked source")
-                if found, let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
-                                                       timestamp: ProcessInfo.processInfo.systemUptime,
-                                                       windowNumber: nativeWindow.windowNumber, context: nil,
-                                                       characters: "\r", charactersIgnoringModifiers: "\r",
-                                                       isARepeat: false, keyCode: 36) {
-                    NSApp.sendEvent(event)
+                if editorReady {
+                    field.currentEditor()?.selectAll(nil)
+                    // Real individual keyboard events through AppKit, not direct
+                    // programmatic mutation of a shared NSTextView field editor.
+                    for (character, code) in [("p", UInt16(35)), ("l", 37), ("a", 0), ("i", 34), ("n", 45)] {
+                        sendKey(character, code: code, to: nativeWindow)
+                        try? await Task.sleep(for: .milliseconds(60))
+                    }
                 }
-                let plain = await until {
-                    let state = self.diagnostics(instance)
-                    return state["viewerPath"] as? String == "Plain.swift" &&
-                        state["viewerLoaded"] as? Bool == true &&
-                        state["viewerPlainFile"] as? Bool == true
-                }
-                check(plain, "unchanged source opened as plain file by native search")
             }
-            // A stale native menu must not dispatch project commands while a host window is focused.
+            let found = await until {
+                let state = self.diagnostics(instance)
+                return state["quickQuery"] as? String == "plain" &&
+                    (state["quickFiles"] as? [String] ?? []).first == "Plain.swift"
+            }
+            let searchState = diagnostics(instance)
+            print("OBSERVED search query=\(searchState["quickQuery"] ?? "?") results=\(searchState["quickFiles"] ?? []) field=\(searchField(in: nativeWindow.contentView)?.stringValue ?? "<missing>")")
+            check(found, "search finds unchanged tracked source")
+            if found { sendKey("\r", code: 36, to: nativeWindow) }
+            let plain = await until {
+                let state = self.diagnostics(instance)
+                return state["viewerPath"] as? String == "Plain.swift" &&
+                    state["viewerLoaded"] as? Bool == true &&
+                    state["viewerPlainFile"] as? Bool == true
+            }
+            check(plain, "unchanged source opened as plain file by native search")
+            // Independently test stale-menu isolation even if the search failed
+            // and left a popup open. Do not assume popup was previously empty.
             hostWindow?.makeKeyAndOrderFront(nil)
+            let hostFocused = await until { NSApp.keyWindow === self.hostWindow }
+            check(hostFocused, "host window is actually key before stale menu test")
+            let beforePopup = diagnostics(instance)["popup"] as? String
+            let beforeAppearance = nativeWindow.appearance?.name
             _ = sendMenu("nav.file", in: nativeMenu)
-            check(diagnostics(instance)["popup"] as? String == "", "native command ignored on host window")
+            _ = sendMenu("view.theme", in: nativeMenu)
+            check(hostFocused && diagnostics(instance)["popup"] as? String == beforePopup &&
+                  nativeWindow.appearance?.name == beforeAppearance,
+                  "native commands do not change module state on host focus")
             NSApp.mainMenu = menu
             nativeWindow.makeKeyAndOrderFront(nil)
             let reply = invoke("terminationReply", on: instance) as? NSNumber

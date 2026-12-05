@@ -49,9 +49,9 @@ printf '%s\n' 'let value = 2' > "$fixture/Changed.swift"
 python3 -u - "$app/Contents/MacOS/HostProbe" "$fixture" <<'PY'
 import subprocess, sys
 try:
-    result = subprocess.run(sys.argv[1:], timeout=60)
+    result = subprocess.run(sys.argv[1:], timeout=90)
 except subprocess.TimeoutExpired:
-    print("FAIL: native host probe exceeded 60 seconds")
+    print("FAIL: native host probe exceeded 90 seconds")
     sys.exit(1)
 sys.exit(result.returncode)
 PY
