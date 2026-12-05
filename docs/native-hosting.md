@@ -44,3 +44,11 @@ child environment, focus/monitor scoping, and confirm/cancel with busy
 terminals/unsaved edits. The host must consult every loaded module before
 allowing termination, including when another module defers. No changes to
 host lifecycle contracts, no upstream merge, no production registration.
+
+Run `bash Scripts/probe-native-host.sh` on a Mac to build and package the
+actual dylib inside a temporary signed AppKit host. The isolated run tests
+principal selectors, lazy creation, menu ownership, host exclusion, per-window
+appearance, separate defaults, repeated show, idle quit and host survival.
+It uses no real project and no installed host. Busy-terminal/unsaved quit,
+actual project selection, menu actions, bundled resources and combined native
+modules still require separate qualification. No live EP Desktop is involved.
