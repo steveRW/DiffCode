@@ -84,3 +84,28 @@ and verifies host key focus and unchanged module state independently of
 whether the earlier search succeeded. These are qualification corrections,
 not a claim that the previous four failures were only test defects. No
 application source behavior changed in this follow-up.
+
+## Active terminal quit qualification
+
+At 05b3683 the real Git/project probe passed 32/32 assertions. The next
+separate opt-in debug build (`bash Scripts/probe-native-host.sh --quit`)
+adds a bounded real PTY fixture in the temporary Git project, using a
+non-profile Bash with job control and a 45-second sleep, not the user's
+login shell. It exercises the existing native quit dialog, Escape, Return,
+actual NSApplication termination retry, and a simulated second-module veto.
+The probe checks that cancellation and veto preserve the running job, that
+approval is not reusable on a later request, and that fixture cleanup ends
+its session. This is NOT a complete combined host termination test or an
+unsaved-editor test. Ordinary builds do not include the fixture selectors;
+the opt-in build has a separate scratch path and requires a unique probe
+bundle identity and temporary fixture repository. No production catalog or
+shared lifecycle change is made here.
+
+The shared EP termination issue is independent: Strata's TransferQueue
+currently calls NSApplication.reply(toApplicationShouldTerminate: true)
+directly after canceling and awaiting its transfers. If that module is
+consulted before others, a deferred result can bypass those later modules.
+Any generic coordinator change must be reviewed separately, not patched by
+hard-coded module ordering. Another review finding is that the upstream
+DiffCode confirmation for unsaved text precedes the active-terminal check;
+combined hazards require an explicit test before activation.

@@ -1,5 +1,9 @@
 // swift-tools-version:5.9
 import PackageDescription
+import Foundation
+
+// Opt-in debug fixture support; never present in an ordinary native library.
+let nativeQuitProbe = ProcessInfo.processInfo.environment["DIF_NATIVE_QUIT_PROBE"] == "1"
 
 let package = Package(
     name: "Dif",
@@ -27,7 +31,8 @@ let package = Package(
             // Full data-race checking. The app builds without a single warning; keep it that way. (Not the Swift 6
             // language mode: its run-time isolation checks would turn a callback that arrives on an unexpected
             // thread into a crash, where today it is at worst a race the checker should have caught here.)
-            swiftSettings: [.enableUpcomingFeature("StrictConcurrency")]
+            swiftSettings: [.enableUpcomingFeature("StrictConcurrency")] +
+                (nativeQuitProbe ? [.define("DIF_NATIVE_QUIT_PROBE", .when(configuration: .debug))] : [])
         ),
         .executableTarget(
             name: "Dif",

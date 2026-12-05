@@ -1,7 +1,12 @@
 #!/bin/bash
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
-scratch="$root/.build-native"
+mode="${1:-ordinary}"
+case "$mode" in
+    ordinary) scratch="$root/.build-native"; export DIF_NATIVE_QUIT_PROBE=0 ;;
+    --quit) scratch="$root/.build-native-quit-probe"; export DIF_NATIVE_QUIT_PROBE=1 ;;
+    *) echo "Usage: $0 [--quit]" >&2; exit 2 ;;
+esac
 stage="$(mktemp -d "${TMPDIR:-/tmp}/diffcode-host-probe.XXXXXX")"
 identity="com.ep.native.diffcode-probe.$(uuidgen | tr '[:upper:]' '[:lower:]')"
 app="$stage/DiffCode Host Probe.app"
@@ -46,12 +51,12 @@ printf '%s\n' 'struct Plain {}' > "$fixture/Plain.swift"
 git -C "$fixture" add Changed.swift Plain.swift
 git -C "$fixture" -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -qm fixture
 printf '%s\n' 'let value = 2' > "$fixture/Changed.swift"
-python3 -u - "$app/Contents/MacOS/HostProbe" "$fixture" <<'PY'
+python3 -u - "$app/Contents/MacOS/HostProbe" "$fixture" "$mode" <<'PY'
 import subprocess, sys
 try:
-    result = subprocess.run(sys.argv[1:], timeout=90)
+    result = subprocess.run(sys.argv[1:], timeout=150)
 except subprocess.TimeoutExpired:
-    print("FAIL: native host probe exceeded 90 seconds")
+    print("FAIL: native host probe exceeded 150 seconds")
     sys.exit(1)
 sys.exit(result.returncode)
 PY

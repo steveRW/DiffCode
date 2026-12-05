@@ -7,6 +7,9 @@ final class Host: NSObject, NSApplicationDelegate {
     private var failures = 0
     private var retainedBundle: Bundle?
     private var module: NSObject?
+    private var quitRetryArmed = false
+    private var quitRetryCount = 0
+    private var retryReply: UInt?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 400, height: 240),
@@ -23,6 +26,16 @@ final class Host: NSObject, NSApplicationDelegate {
         NSApp.appearance = NSAppearance(named: .aqua)
         NSApp.activate()
         Task { @MainActor in await run(menu: menu) }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // The fixture deliberately represents a second module vetoing quit.
+        // A confirmation must re-enter the host, not terminate this process.
+        guard quitRetryArmed, let module else { return .terminateCancel }
+        quitRetryCount += 1
+        retryReply = (invoke("terminationReply", on: module) as? NSNumber)?.uintValue
+        _ = invoke("cancelTermination", on: module)
+        return .terminateCancel
     }
 
     func check(_ condition: Bool, _ label: String) {
@@ -94,6 +107,63 @@ final class Host: NSObject, NSApplicationDelegate {
         }
     }
 
+    func qualifyBusyQuit(_ instance: NSObject, window: NSWindow) async {
+        let cancel = NSApplication.TerminateReply.terminateCancel.rawValue
+        let now = NSApplication.TerminateReply.terminateNow.rawValue
+        guard instance.responds(to: NSSelectorFromString("prepareQuitProbeFixture")),
+              instance.responds(to: NSSelectorFromString("quitProbeState")) else {
+            check(false, "explicit debug quit fixture available")
+            return
+        }
+        func state() -> NSDictionary {
+            invoke("quitProbeState", on: instance) as? NSDictionary ?? [:]
+        }
+        func reply() -> UInt? {
+            (invoke("terminationReply", on: instance) as? NSNumber)?.uintValue
+        }
+        let started = (invoke("prepareQuitProbeFixture", on: instance) as? NSNumber)?.boolValue == true
+        check(started, "real bounded PTY fixture created")
+        guard started else { return }
+        let busy = await until {
+            let snapshot = state()
+            return snapshot["busy"] as? Int == 1 &&
+                (snapshot["processes"] as? [String] ?? []).contains("sleep")
+        }
+        print("OBSERVED quit fixture: \(state())")
+        check(busy, "foreground fixture job detected by real PTY")
+        guard busy else { return }
+
+        check(reply() == cancel && state()["dialog"] as? String == "power",
+              "busy terminal prevents immediate host quit")
+        // The module remains alive after the first refusal and cancellation.
+        _ = invoke("cancelTermination", on: instance)
+        window.makeKeyAndOrderFront(nil)
+        try? await Task.sleep(for: .milliseconds(300))
+        sendKey("\u{1b}", code: 53, to: window)
+        let dismissed = await until { state()["dialog"] as? String == "" }
+        check(dismissed, "Escape cancels real native quit confirmation")
+        check(state()["busy"] as? Int == 1, "cancel leaves fixture running")
+        guard dismissed, state()["busy"] as? Int == 1 else { return }
+
+        check(reply() == cancel && state()["dialog"] as? String == "power",
+              "second quit still asks about running job")
+        quitRetryArmed = true
+        try? await Task.sleep(for: .milliseconds(300))
+        sendKey("\r", code: 36, to: window)
+        let retried = await until { self.quitRetryCount == 1 }
+        quitRetryArmed = false
+        check(retried && retryReply == now, "confirmation re-enters host once with module approval")
+        check(state()["busy"] as? Int == 1, "simulated later-module veto leaves fixture running")
+        check(reply() == cancel && state()["dialog"] as? String == "power",
+              "after host veto, previous confirmation cannot authorize later quit")
+        try? await Task.sleep(for: .milliseconds(300))
+        sendKey("\u{1b}", code: 53, to: window)
+        let finalDismissed = await until { state()["dialog"] as? String == "" }
+        check(finalDismissed, "final native quit prompt canceled")
+        // The harness owns only this bounded synthetic job. Cleanup is explicit,
+        // regardless of assertions; no user's terminal session is involved.
+    }
+
     func run(menu: NSMenu) async {
         do {
             let identity = Bundle.main.bundleIdentifier!
@@ -101,7 +171,8 @@ final class Host: NSObject, NSApplicationDelegate {
             let suite = UserDefaults(suiteName: suiteName)!
             UserDefaults.standard.set("light", forKey: "appearance")
             suite.set("dark", forKey: "appearance")
-            guard CommandLine.arguments.count == 2 else { throw CocoaError(.fileNoSuchFile) }
+            guard CommandLine.arguments.count >= 2 else { throw CocoaError(.fileNoSuchFile) }
+            let testQuit = CommandLine.arguments.dropFirst(2).contains("--quit")
             let fixture = URL(fileURLWithPath: CommandLine.arguments[1]).resolvingSymlinksInPath()
             suite.set([fixture.path], forKey: "projects")
             suite.set(fixture.path, forKey: "selectedProject")
@@ -225,11 +296,23 @@ final class Host: NSObject, NSApplicationDelegate {
             nativeWindow.makeKeyAndOrderFront(nil)
             let reply = invoke("terminationReply", on: instance) as? NSNumber
             check(reply?.uintValue == NSApplication.TerminateReply.terminateNow.rawValue, "idle native module permits quit")
+            if testQuit {
+                NSApp.mainMenu = nativeMenu
+                await qualifyBusyQuit(instance, window: nativeWindow)
+                NSApp.mainMenu = menu
+            } else {
+                check(!instance.responds(to: NSSelectorFromString("prepareQuitProbeFixture")), "normal library excludes debug fixture selector")
+            }
             _ = invoke("terminate", on: instance)
+            if testQuit {
+                let final = invoke("quitProbeState", on: instance) as? NSDictionary
+                check(final?["live"] as? Int == 0, "native cleanup ends synthetic terminal")
+            }
             check(UserDefaults.standard.string(forKey: "appearance") == "light", "host preference unchanged after module save")
             check(suite.persistentDomain(forName: suiteName)?["appearance"] as? String == "dark", "native preference saved independently")
             check(hostWindow?.isVisible == true, "host window survives native cleanup")
         } catch {
+            if let module { _ = invoke("terminate", on: module) }
             print("FAIL: \(error)")
             failures += 1
         }
