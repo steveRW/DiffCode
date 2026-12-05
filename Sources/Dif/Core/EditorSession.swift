@@ -54,6 +54,7 @@ final class EditorSession {
     private(set) var diskFingerprint: Data
 
     /// Counts changes to the text, to tell whether what is on screen has been written and whether a diff is still current.
+    let terminationIdentity = UUID()
     private(set) var version = 0
     private(set) var savedVersion = 0
     var isDirty: Bool { version != savedVersion }
@@ -219,6 +220,7 @@ final class EditorSession {
 
     /// Typing that could not be written, for a later session of the same file to carry on with.
     struct Unsaved {
+        let terminationIdentity = UUID()
         fileprivate let lines: [String]
         fileprivate let format: TextFormat
         fileprivate let crlf: [Bool]?

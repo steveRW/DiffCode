@@ -125,3 +125,21 @@ file, opens Changed.swift and checks the combined dialog and cancellation.
 It uses the same bounded job and debug-only guards. Native compile/runtime
 and full standalone tests are pending. The broader combined module lifecycle
 still requires explicit approval and independent qualification.
+
+## Host-owned termination protocol
+
+The old hosted terminationReply entry point is replaced with the generic
+prepareTermination:, validateTermination, commitTermination and
+cancelTermination selectors. The standalone application retains its quit
+and retry path; both use the existing combined hazard question. Hosted
+confirmation resolves only a retained per-attempt Objective-C token,
+never NSApplication.terminate or reply(toApplicationShouldTerminate:).
+Readiness records window identity, retained unsaved snapshot identity,
+active editor identity/version and terminal session/foreground group
+identity. Any change fails final validation; unknown live PTY foreground
+or marked text fails closed. This is a point-in-time check, not a guarantee
+against every possible external process transition. A host cancel clears
+approval and dismisses only the associated pending dialog. The isolated
+probe now exercises the new protocol, later veto, host cancellation and
+new unsaved work after an earlier terminal approval, in addition to
+previous Git/UI checks. Actual multi-module host validation remains pending.

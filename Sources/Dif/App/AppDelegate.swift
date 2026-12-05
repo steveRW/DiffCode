@@ -26,6 +26,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var quitConfirmed = false
     /// Restart (Settings, after a language change): once the quit goes through, DiffCode opens again.
     var relaunchAfterQuit = false
+    private var hostedQuitAttempt: UUID?
+    private var hostedQuitApproval: QuitHazards?
+    private weak var hostedQuitStore: AppStore?
+    private var hostedQuitDialogToken: Int?
 
     /// The store of the window in front: the key window's (or that of the window its sheet or panel belongs to), else
     /// the main window's. Menus and shortcuts act on it.
@@ -212,14 +216,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// waits for the answer in a nested event loop, and when the quit came from code already running on the
     /// main queue, nothing queued behind it (the question's own focus and updates among them) could run.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        // A restart that has to ask first goes ahead only on a yes: a no calls it off along with the quit.
+        // Standalone AppKit delegate path only; a hosted module reports
+        // readiness through its own attempt token and never retries process quit.
+        guard !AppEnvironment.hosted else { return .terminateCancel }
+        if quitConfirmed { return .terminateNow }
         let restarting = relaunchAfterQuit
-        if quitConfirmed {
-            // A hosted approval is single-use, including when another module
-            // subsequently refuses to quit.
-            if AppEnvironment.hosted { quitConfirmed = false }
-            return .terminateNow
-        }
+        guard let (store, question) = quitQuestion(restarting: restarting) else { return .terminateNow }
+        relaunchAfterQuit = false
+        var request = question
+        request.onConfirm = { [weak self] in self?.quitAgreed(restarting: restarting) }
+        NSApp.unhide(nil)
+        bringForward(store)
+        store.ask(request)
+        return .terminateCancel
+    }
+
+    // Shared hazard discovery and original dialogs for standalone and hosted.
+    private func quitQuestion(restarting: Bool) -> (AppStore, DialogRequest)? {
         // Typing not yet written goes to the file; if it cannot (or could not, in a file left since), ask rather than
         // lose it. Every window's; the question goes to the first window that has some.
         var unsaved: [DialogRequest.Item] = []
@@ -233,9 +246,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // must not silently bypass the running-terminal warning.
         let busy = stores.flatMap { store in store.terminals.busySessions.map { (store, $0) } }
         if let store = asking {
-            relaunchAfterQuit = false
-            NSApp.unhide(nil)
-            bringForward(store)
             busy.forEach { $0.1.pollForeground() }
             let running = busy.map { owner, session in
                 DialogRequest.Item(title: session.processName,
@@ -250,22 +260,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     ? L("Restarting discards unsaved changes and terminates running terminal programs.", "重启会丢弃未保存的修改，并终止正在运行的终端程序。")
                     : L("Quitting discards unsaved changes and terminates running terminal programs.", "退出会丢弃未保存的修改，并终止正在运行的终端程序。")
             }
-            store.ask(DialogRequest(style: .caution, symbol: "exclamationmark.triangle",
+            return (store, DialogRequest(style: .caution, symbol: "exclamationmark.triangle",
                                     title: restarting ? L("Restart \(appName)? Your latest changes could not be saved.", "重启 \(appName)？最近的修改没能保存。")
                                                       : L("Quit \(appName)? Your latest changes could not be saved.", "退出 \(appName)？最近的修改没能保存。"),
                                     message: message,
                                     items: unsaved + running,
-                                    confirmTitle: restarting ? L("Restart Anyway", "仍然重启") : L("Quit Anyway", "仍然退出"),
-                                    onConfirm: { [weak self] in self?.quitAgreed(restarting: restarting) }))
-            return .terminateCancel
+                                    confirmTitle: restarting ? L("Restart Anyway", "仍然重启") : L("Quit Anyway", "仍然退出")))
         }
         // Every window's terminals; the question goes to the first window running one.
-        guard let store = busy.first?.0 else { return .terminateNow }
-        relaunchAfterQuit = false
+        guard let store = busy.first?.0 else { return nil }
         busy.forEach { $0.1.pollForeground() }
-        // The question is asked in the window, so the window has to be where the user can see it.
-        NSApp.unhide(nil)
-        bringForward(store)
         let items = busy.map { owner, session in
             DialogRequest.Item(title: session.processName, detail: owner.project(session.projectID)?.name ?? session.directory.lastPathComponent,
                                symbol: "terminal")
@@ -277,12 +281,99 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         case (true, true): title = L("Restart \(appName)? A terminal is still running a program.", "重启 \(appName)？还有一个终端正在运行程序。")
         case (true, false): title = L("Restart \(appName)? \(busy.count) terminals are still running programs.", "重启 \(appName)？还有 \(busy.count) 个终端正在运行程序。")
         }
-        store.ask(DialogRequest(style: .caution, symbol: "power", title: title,
+        return (store, DialogRequest(style: .caution, symbol: "power", title: title,
                                 message: restarting ? L("Restarting terminates them.", "重启会终止它们。") : L("Quitting terminates them.", "退出会终止它们。"),
                                 items: items,
-                                confirmTitle: restarting ? L("Restart", "重启") : L("Quit", "退出"),
-                                onConfirm: { [weak self] in self?.quitAgreed(restarting: restarting) }))
-        return .terminateCancel
+                                confirmTitle: restarting ? L("Restart", "重启") : L("Quit", "退出")))
+    }
+
+    private struct QuitHazards: Equatable {
+        struct Dirty: Hashable { let id: UUID; let version: Int }
+        struct Terminal: Hashable {
+            let id: UUID
+            let started: Bool
+            let ended: Bool
+            let foreground: pid_t?
+        }
+        let windows: Set<ObjectIdentifier>
+        let retained: Set<UUID>
+        let dirty: Set<Dirty>
+        let terminals: Set<Terminal>
+        let uncertain: Bool
+    }
+
+    // Capture identities, not display titles. Changed edits, terminal sessions,
+    // foreground process groups or window sets invalidate previous readiness.
+    // No disk writes, dialog presentation or process termination here.
+    private func quitHazards() -> QuitHazards {
+        let windows = stores
+        let editors = windows.compactMap { $0.viewer.editor }
+        let terminals = windows.flatMap { $0.terminals.sessions }.map {
+            QuitHazards.Terminal(id: $0.id, started: $0.isStarted, ended: $0.hasEnded,
+                                 foreground: $0.terminationForegroundGroup)
+        }
+        return QuitHazards(
+            windows: Set(windows.map(ObjectIdentifier.init)),
+            retained: Set(windows.flatMap { $0.viewer.unsavedTexts.map { $0.unsaved.terminationIdentity } }),
+            dirty: Set(editors.filter(\.isDirty).map { .init(id: $0.terminationIdentity, version: $0.version) }),
+            terminals: Set(terminals),
+            uncertain: editors.contains { $0.marked != nil } ||
+                terminals.contains { $0.started && !$0.ended && $0.foreground == nil })
+    }
+
+    func prepareHostedTermination(completion: @escaping (Bool) -> Void) -> NSApplication.TerminateReply {
+        cancelHostedTermination()
+        let attempt = UUID()
+        hostedQuitAttempt = attempt
+        let question = quitQuestion(restarting: false)
+        let captured = quitHazards()
+        guard !captured.uncertain else { cancelHostedTermination(); return .terminateCancel }
+        guard let (store, original) = question else {
+            // A new hazard arising during the preparation must not silently pass.
+            guard captured.dirty.isEmpty, captured.retained.isEmpty,
+                  stores.allSatisfy({ $0.terminals.busySessions.isEmpty }) else {
+                cancelHostedTermination()
+                return .terminateCancel
+            }
+            hostedQuitApproval = captured
+            return .terminateNow
+        }
+        var request = original
+        request.onConfirm = { [weak self] in
+            guard let self, self.hostedQuitAttempt == attempt else { return }
+            let valid = self.quitHazards() == captured
+            self.hostedQuitApproval = valid ? captured : nil
+            completion(valid)
+        }
+        request.onCancel = { [weak self] in
+            guard let self, self.hostedQuitAttempt == attempt else { return }
+            self.hostedQuitApproval = nil
+            completion(false)
+        }
+        NSApp.unhide(nil)
+        bringForward(store)
+        store.ask(request)
+        hostedQuitStore = store
+        hostedQuitDialogToken = store.dialogFocusToken
+        return .terminateLater
+    }
+
+    func validateHostedTermination() -> Bool {
+        guard let approved = hostedQuitApproval else { return false }
+        return !approved.uncertain && quitHazards() == approved
+    }
+
+    func cancelHostedTermination() {
+        let store = hostedQuitStore
+        let token = hostedQuitDialogToken
+        hostedQuitAttempt = nil
+        hostedQuitApproval = nil
+        hostedQuitStore = nil
+        hostedQuitDialogToken = nil
+        // Dismiss only our own pending question, never an unrelated newer dialog.
+        if let store, store.dialogFocusToken == token, store.popup == .dialog {
+            store.answerDialog(confirmed: false)
+        }
     }
 
     /// The typing in a window's viewer that could not be written to its files (now, or in a file left since).

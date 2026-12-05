@@ -2,14 +2,18 @@
 import AppKit
 
 @MainActor
+final class ProbeTerminationToken: NSObject {
+    private(set) var answers: [Bool] = []
+    @objc func resolve(_ approved: NSNumber) { answers.append(approved.boolValue) }
+}
+
+@MainActor
 final class Host: NSObject, NSApplicationDelegate {
     private var hostWindow: NSWindow?
     private var failures = 0
     private var retainedBundle: Bundle?
     private var module: NSObject?
-    private var quitRetryArmed = false
-    private var quitRetryCount = 0
-    private var retryReply: UInt?
+    private var unexpectedHostQuits = 0
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 400, height: 240),
@@ -29,12 +33,8 @@ final class Host: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        // The fixture deliberately represents a second module vetoing quit.
-        // A confirmation must re-enter the host, not terminate this process.
-        guard quitRetryArmed, let module else { return .terminateCancel }
-        quitRetryCount += 1
-        retryReply = (invoke("terminationReply", on: module) as? NSNumber)?.uintValue
-        _ = invoke("cancelTermination", on: module)
+        // Modules must never independently request process termination.
+        unexpectedHostQuits += 1
         return .terminateCancel
     }
 
@@ -108,8 +108,7 @@ final class Host: NSObject, NSApplicationDelegate {
     }
 
     func qualifyBusyQuit(_ instance: NSObject, window: NSWindow) async {
-        let cancel = NSApplication.TerminateReply.terminateCancel.rawValue
-        let now = NSApplication.TerminateReply.terminateNow.rawValue
+        let pending = NSApplication.TerminateReply.terminateLater.rawValue
         guard instance.responds(to: NSSelectorFromString("prepareQuitProbeFixture")),
               instance.responds(to: NSSelectorFromString("quitProbeState")) else {
             check(false, "explicit debug quit fixture available")
@@ -118,9 +117,13 @@ final class Host: NSObject, NSApplicationDelegate {
         func state() -> NSDictionary {
             invoke("quitProbeState", on: instance) as? NSDictionary ?? [:]
         }
-        func reply() -> UInt? {
-            (invoke("terminationReply", on: instance) as? NSNumber)?.uintValue
+        func prepare(_ token: ProbeTerminationToken) -> UInt? {
+            (instance.perform(NSSelectorFromString("prepareTermination:"), with: token)?.takeUnretainedValue() as? NSNumber)?.uintValue
         }
+        func valid() -> Bool {
+            (invoke("validateTermination", on: instance) as? NSNumber)?.boolValue == true
+        }
+        func cancel() { _ = invoke("cancelTermination", on: instance) }
         let started = (invoke("prepareQuitProbeFixture", on: instance) as? NSNumber)?.boolValue == true
         check(started, "real bounded PTY fixture created")
         guard started else { return }
@@ -133,39 +136,50 @@ final class Host: NSObject, NSApplicationDelegate {
         check(busy, "foreground fixture job detected by real PTY")
         guard busy else { return }
 
-        check(reply() == cancel && state()["dialog"] as? String == "power",
-              "busy terminal prevents immediate host quit")
-        // The module remains alive after the first refusal and cancellation.
-        _ = invoke("cancelTermination", on: instance)
+        let first = ProbeTerminationToken()
+        check(prepare(first) == pending && state()["dialog"] as? String == "power" && !valid(),
+              "busy terminal defers host quit until its own answer")
         window.makeKeyAndOrderFront(nil)
         try? await Task.sleep(for: .milliseconds(300))
         sendKey("\u{1b}", code: 53, to: window)
-        let dismissed = await until { state()["dialog"] as? String == "" }
-        check(dismissed, "Escape cancels real native quit confirmation")
+        let dismissed = await until { first.answers == [false] && state()["dialog"] as? String == "" }
+        check(dismissed, "Escape resolves actual native confirmation as refusal")
+        cancel()
         check(state()["busy"] as? Int == 1, "cancel leaves fixture running")
         guard dismissed, state()["busy"] as? Int == 1 else { return }
 
-        check(reply() == cancel && state()["dialog"] as? String == "power",
-              "second quit still asks about running job")
-        quitRetryArmed = true
+        let second = ProbeTerminationToken()
+        check(prepare(second) == pending && state()["dialog"] as? String == "power",
+              "second attempt still asks about running job")
         try? await Task.sleep(for: .milliseconds(300))
         sendKey("\r", code: 36, to: window)
-        let retried = await until { self.quitRetryCount == 1 }
-        quitRetryArmed = false
-        check(retried && retryReply == now, "confirmation re-enters host once with module approval")
-        check(state()["busy"] as? Int == 1, "simulated later-module veto leaves fixture running")
-        check(reply() == cancel && state()["dialog"] as? String == "power",
-              "after host veto, previous confirmation cannot authorize later quit")
-        try? await Task.sleep(for: .milliseconds(300))
-        sendKey("\u{1b}", code: 53, to: window)
-        let finalDismissed = await until { state()["dialog"] as? String == "" }
-        check(finalDismissed, "final native quit prompt canceled")
-        guard finalDismissed, state()["busy"] as? Int == 1 else { return }
+        let confirmed = await until { second.answers == [true] }
+        check(confirmed && valid(), "confirmation resolves host token with valid readiness")
+        check(unexpectedHostQuits == 0, "module does not independently request host quit")
+        cancel() // Simulate a subsequent participant's veto.
+        check(!valid() && state()["busy"] as? Int == 1, "host veto invalidates approval and preserves job")
+        let third = ProbeTerminationToken()
+        check(prepare(third) == pending && state()["dialog"] as? String == "power",
+              "after veto a fresh attempt needs fresh approval")
+        cancel()
+        let canceled = await until { state()["dialog"] as? String == "" }
+        check(canceled && third.answers.isEmpty && !valid(), "host cancellation dismisses only its own pending question")
+        guard canceled, state()["busy"] as? Int == 1 else { return }
 
+        let fourth = ProbeTerminationToken()
+        check(prepare(fourth) == pending, "new attempt waits for busy-terminal approval")
+        try? await Task.sleep(for: .milliseconds(300))
+        sendKey("\r", code: 36, to: window)
+        let approved = await until { fourth.answers == [true] }
+        check(approved && valid(), "fresh approval valid before new unsaved work")
+        guard approved else { return }
         let prepared = (invoke("prepareUnsavedQuitProbeFixture", on: instance) as? NSNumber)?.boolValue == true
         check(prepared, "real editor save failure retains unsaved fixture text")
         guard prepared else { return }
-        check(reply() == cancel && state()["dialog"] as? String == "exclamationmark.triangle",
+        check(!valid(), "new unsaved work invalidates earlier busy-terminal approval")
+        cancel()
+        let combinedToken = ProbeTerminationToken()
+        check(prepare(combinedToken) == pending && state()["dialog"] as? String == "exclamationmark.triangle",
               "unsaved text and active job prevent immediate quit")
         let combined = state()
         print("OBSERVED combined quit fixture: \(combined)")
@@ -176,8 +190,10 @@ final class Host: NSObject, NSApplicationDelegate {
               "one native confirmation explicitly lists both hazards")
         try? await Task.sleep(for: .milliseconds(300))
         sendKey("\u{1b}", code: 53, to: window)
-        let combinedDismissed = await until { state()["dialog"] as? String == "" }
+        let combinedDismissed = await until { combinedToken.answers == [false] && state()["dialog"] as? String == "" }
         check(combinedDismissed, "combined quit canceled")
+        cancel()
+        check(unexpectedHostQuits == 0 && !valid(), "refused attempt has no process authority")
         check(state()["busy"] as? Int == 1 &&
               (state()["unsaved"] as? [String] ?? []).contains("Plain.swift"),
               "cancel preserves running job and retained unsaved edit")
@@ -207,7 +223,7 @@ final class Host: NSObject, NSApplicationDelegate {
             guard let type = bundle.principalClass as? NSObject.Type else { throw CocoaError(.fileReadCorruptFile) }
             let instance = type.init()
             module = instance
-            let selectors = ["show", "ownsWindow:", "moduleMenu", "terminationReply", "terminate", "diagnostics", "cancelTermination"]
+            let selectors = ["show", "ownsWindow:", "moduleMenu", "prepareTermination:", "validateTermination", "commitTermination", "cancelTermination", "terminate", "diagnostics"]
             guard selectors.allSatisfy({ instance.responds(to: NSSelectorFromString($0)) }) else {
                 check(false, "principal implements selector contract")
                 exit(1)
@@ -315,14 +331,25 @@ final class Host: NSObject, NSApplicationDelegate {
                   "native commands do not change module state on host focus")
             NSApp.mainMenu = menu
             nativeWindow.makeKeyAndOrderFront(nil)
-            let reply = invoke("terminationReply", on: instance) as? NSNumber
-            check(reply?.uintValue == NSApplication.TerminateReply.terminateNow.rawValue, "idle native module permits quit")
+            let idleToken = ProbeTerminationToken()
+            let reply = instance.perform(NSSelectorFromString("prepareTermination:"), with: idleToken)?.takeUnretainedValue() as? NSNumber
+            check(reply?.uintValue == NSApplication.TerminateReply.terminateNow.rawValue &&
+                  (invoke("validateTermination", on: instance) as? NSNumber)?.boolValue == true &&
+                  idleToken.answers.isEmpty, "idle native module prepares and validates immediately")
+            check(!instance.responds(to: NSSelectorFromString("terminationReply")), "legacy process-quit selector removed")
+            _ = invoke("cancelTermination", on: instance)
             if testQuit {
                 NSApp.mainMenu = nativeMenu
                 await qualifyBusyQuit(instance, window: nativeWindow)
                 NSApp.mainMenu = menu
             } else {
                 check(!instance.responds(to: NSSelectorFromString("prepareQuitProbeFixture")), "normal library excludes debug fixture selector")
+                let finalToken = ProbeTerminationToken()
+                let finalReply = instance.perform(NSSelectorFromString("prepareTermination:"), with: finalToken)?.takeUnretainedValue() as? NSNumber
+                check(finalReply?.uintValue == NSApplication.TerminateReply.terminateNow.rawValue &&
+                      (invoke("validateTermination", on: instance) as? NSNumber)?.boolValue == true,
+                      "ordinary module ready for final commit")
+                _ = invoke("commitTermination", on: instance)
             }
             _ = invoke("terminate", on: instance)
             if testQuit {

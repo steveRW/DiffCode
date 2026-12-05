@@ -24,13 +24,22 @@ public final class NativeDiffCodeModule: NSObject {
 
     @objc public func moduleMenu() -> NSMenu? { menu }
 
-    @objc public func terminationReply() -> NSNumber {
-        NSNumber(value: (owner?.applicationShouldTerminate(NSApp) ?? .terminateNow).rawValue)
+    @objc public func prepareTermination(_ completion: NSObject) -> NSNumber {
+        guard let owner else { return NSNumber(value: NSApplication.TerminateReply.terminateNow.rawValue) }
+        let reply = owner.prepareHostedTermination { approved in
+            completion.perform(NSSelectorFromString("resolve:"), with: NSNumber(value: approved))
+        }
+        return NSNumber(value: reply.rawValue)
     }
 
+    @objc public func validateTermination() -> NSNumber {
+        NSNumber(value: owner?.validateHostedTermination() ?? true)
+    }
+
+    @objc public func commitTermination() {}
+
     @objc public func cancelTermination() {
-        owner?.quitConfirmed = false
-        owner?.relaunchAfterQuit = false
+        owner?.cancelHostedTermination()
     }
 
     @objc public func terminate() {

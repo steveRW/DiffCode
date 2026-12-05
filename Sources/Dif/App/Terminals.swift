@@ -469,6 +469,9 @@ final class TerminalSession: Identifiable {
         if name != processName { processName = name }
     }
 
+    /// Current PTY process group for a final, read-only readiness check.
+    var terminationForegroundGroup: pid_t? { hasEnded ? nil : pty?.foregroundGroup }
+
     /// True when closing would kill something the user started.
     var hasForegroundJob: Bool {
         guard !hasEnded, let pty, let foreground = pty.foregroundGroup else { return false }
