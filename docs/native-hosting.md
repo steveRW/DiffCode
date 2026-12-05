@@ -109,3 +109,19 @@ Any generic coordinator change must be reviewed separately, not patched by
 hard-coded module ordering. Another review finding is that the upstream
 DiffCode confirmation for unsaved text precedes the active-terminal check;
 combined hazards require an explicit test before activation.
+
+## Combined hazards
+
+At ffe85f2 the opt-in native quit probe passed all 43 checks, including
+actual busy PTY, cancellation, confirmation, host retry and simulated veto.
+The next change collects both unsaved text and active terminals before a
+quit confirmation. If both are present, the existing dialog explicitly
+lists both and describes both consequences. This is a narrow vendor safety
+correction shared by standalone and hosted modes, not an EP host contract
+change. The debug fixture edits the real Plain.swift editor session, briefly
+moves only the disposable file out of the temporary Git repository, invokes
+the ordinary save-failure and unsaved retention paths, restores the fixture
+file, opens Changed.swift and checks the combined dialog and cancellation.
+It uses the same bounded job and debug-only guards. Native compile/runtime
+and full standalone tests are pending. The broader combined module lifecycle
+still requires explicit approval and independent qualification.

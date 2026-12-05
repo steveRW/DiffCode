@@ -160,6 +160,27 @@ final class Host: NSObject, NSApplicationDelegate {
         sendKey("\u{1b}", code: 53, to: window)
         let finalDismissed = await until { state()["dialog"] as? String == "" }
         check(finalDismissed, "final native quit prompt canceled")
+        guard finalDismissed, state()["busy"] as? Int == 1 else { return }
+
+        let prepared = (invoke("prepareUnsavedQuitProbeFixture", on: instance) as? NSNumber)?.boolValue == true
+        check(prepared, "real editor save failure retains unsaved fixture text")
+        guard prepared else { return }
+        check(reply() == cancel && state()["dialog"] as? String == "exclamationmark.triangle",
+              "unsaved text and active job prevent immediate quit")
+        let combined = state()
+        print("OBSERVED combined quit fixture: \(combined)")
+        let symbols = combined["dialogSymbols"] as? [String] ?? []
+        let items = combined["dialogItems"] as? [String] ?? []
+        check(symbols.contains("doc.text") && symbols.contains("terminal") &&
+              items.contains("Plain.swift") && items.contains("sleep"),
+              "one native confirmation explicitly lists both hazards")
+        try? await Task.sleep(for: .milliseconds(300))
+        sendKey("\u{1b}", code: 53, to: window)
+        let combinedDismissed = await until { state()["dialog"] as? String == "" }
+        check(combinedDismissed, "combined quit canceled")
+        check(state()["busy"] as? Int == 1 &&
+              (state()["unsaved"] as? [String] ?? []).contains("Plain.swift"),
+              "cancel preserves running job and retained unsaved edit")
         // The harness owns only this bounded synthetic job. Cleanup is explicit,
         // regardless of assertions; no user's terminal session is involved.
     }

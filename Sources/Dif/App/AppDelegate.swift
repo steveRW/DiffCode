@@ -229,22 +229,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if !items.isEmpty { asking = asking ?? store }
             unsaved += items
         }
+        // Collect both hazards before asking: an unsaved-text approval
+        // must not silently bypass the running-terminal warning.
+        let busy = stores.flatMap { store in store.terminals.busySessions.map { (store, $0) } }
         if let store = asking {
             relaunchAfterQuit = false
             NSApp.unhide(nil)
             bringForward(store)
+            busy.forEach { $0.1.pollForeground() }
+            let running = busy.map { owner, session in
+                DialogRequest.Item(title: session.processName,
+                                   detail: owner.project(session.projectID)?.name ?? session.directory.lastPathComponent,
+                                   symbol: "terminal")
+            }
+            let message: String
+            if running.isEmpty {
+                message = restarting ? L("Restarting discards them.", "重启会丢弃这些修改。") : L("Quitting discards them.", "退出会丢弃这些修改。")
+            } else {
+                message = restarting
+                    ? L("Restarting discards unsaved changes and terminates running terminal programs.", "重启会丢弃未保存的修改，并终止正在运行的终端程序。")
+                    : L("Quitting discards unsaved changes and terminates running terminal programs.", "退出会丢弃未保存的修改，并终止正在运行的终端程序。")
+            }
             store.ask(DialogRequest(style: .caution, symbol: "exclamationmark.triangle",
                                     title: restarting ? L("Restart \(appName)? Your latest changes could not be saved.", "重启 \(appName)？最近的修改没能保存。")
                                                       : L("Quit \(appName)? Your latest changes could not be saved.", "退出 \(appName)？最近的修改没能保存。"),
-                                    message: restarting ? L("Restarting discards them.", "重启会丢弃这些修改。")
-                                                        : L("Quitting discards them.", "退出会丢弃这些修改。"),
-                                    items: unsaved,
+                                    message: message,
+                                    items: unsaved + running,
                                     confirmTitle: restarting ? L("Restart Anyway", "仍然重启") : L("Quit Anyway", "仍然退出"),
                                     onConfirm: { [weak self] in self?.quitAgreed(restarting: restarting) }))
             return .terminateCancel
         }
         // Every window's terminals; the question goes to the first window running one.
-        let busy = stores.flatMap { store in store.terminals.busySessions.map { (store, $0) } }
         guard let store = busy.first?.0 else { return .terminateNow }
         relaunchAfterQuit = false
         busy.forEach { $0.1.pollForeground() }
